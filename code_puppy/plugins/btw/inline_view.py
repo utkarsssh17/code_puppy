@@ -1,16 +1,9 @@
 """Inline rendering for `/btw` answers (Claude Code style).
 
-Why direct console writes instead of ``emit_info``: the `/btw` handler
-blocks the main event loop while the side query runs, which starves the
-async transcript renderer — queued messages would only paint *after*
-the handler returns. Every slash command already executes under
-``suspended_run_ui`` (idle and mid-run), so the terminal is ours for
-the duration; printing straight to it is the same trick the TUI menus
-use.
-
-The dismiss-wait is load-bearing mid-run: the agent stays parked at its
-pause boundary until the user dismisses (or the timeout fires), so the
-resuming stream can't immediately scroll the answer away.
+At the idle TTY prompt the blocking handler owns the terminal, so it can paint
+a dismissible answer directly. Mid-run queries return from the short pause
+window immediately and publish their eventual answer through ``emit_fallback``
+instead; that path is serialized by the normal transcript renderer.
 """
 
 from __future__ import annotations
@@ -20,16 +13,24 @@ import os
 import sys
 import time
 
+from code_puppy.i18n import t
+
 logger = logging.getLogger(__name__)
 
 DISMISS_TIMEOUT_S = 120.0
 _DISMISS_KEYS = (b" ", b"\r", b"\n", b"\x1b")
-_HINT = "Press Space, Enter, or Escape to dismiss"
 _INDENT = (0, 0, 0, 2)  # answer block: two-cell left inset
+_headless_cli_mode = False
+
+
+def set_headless_cli_mode(enabled: bool) -> None:
+    """Record whether core selected one-shot `-p` execution."""
+    global _headless_cli_mode
+    _headless_cli_mode = enabled
 
 
 def is_tty() -> bool:
-    if os.getenv("CODE_PUPPY_NO_TUI") == "1":
+    if _headless_cli_mode or os.getenv("CODE_PUPPY_NO_TUI") == "1":
         return False
     try:
         return sys.stdin.isatty() and sys.stdout.isatty()
@@ -45,24 +46,33 @@ def _console():
 
 def show_asking(question: str, model_name: str) -> None:
     """Echo the question and a progress line before the query blocks."""
-    from rich.markup import escape
+    from rich.padding import Padding
+    from rich.text import Text
 
     console = _console()
+    question_line = Text()
+    question_line.append("/btw", style="bold yellow")
+    question_line.append(" ")
+    question_line.append(question, style="dim")
+
     console.print()
-    console.print(f"[bold yellow]/btw[/bold yellow] [dim]{escape(question)}[/dim]")
-    console.print(f"  [dim]thinking ({escape(model_name)})...[/dim]")
+    console.print(question_line)
+    console.print(
+        Padding(Text(t("btw.inline.asking", model=model_name), style="dim"), _INDENT)
+    )
 
 
 def show_answer(answer: str) -> None:
     """Render the answer inline as Markdown, plus the dismiss hint."""
     from rich.markdown import Markdown
     from rich.padding import Padding
+    from rich.text import Text
 
     console = _console()
     console.print()
     console.print(Padding(Markdown(answer), _INDENT))
     console.print()
-    console.print(f"  [dim]{_HINT}[/dim]")
+    console.print(Padding(Text(t("btw.inline.dismiss_hint"), style="dim"), _INDENT))
 
 
 def wait_for_dismiss(timeout_s: float = DISMISS_TIMEOUT_S) -> None:
@@ -119,16 +129,21 @@ def _wait_key_windows(timeout_s: float) -> None:
 
 
 def emit_fallback(question: str, answer: str) -> None:
-    """Non-TTY path: plain transcript message via the message queue."""
-    from code_puppy.messaging import emit_info
+    """Render a substantive transcript answer through the message queue.
 
-    emit_info(f"/btw {question}\n\n{answer}")
+    ``AGENT_RESPONSE`` is intentionally used instead of ``INFO`` so output
+    density and informational-message settings cannot hide the answer.
+    """
+    from code_puppy.messaging import emit_agent_response
+
+    emit_agent_response(f"**/btw** {question}\n\n{answer}")
 
 
 __all__ = [
     "DISMISS_TIMEOUT_S",
     "emit_fallback",
     "is_tty",
+    "set_headless_cli_mode",
     "show_answer",
     "show_asking",
     "wait_for_dismiss",

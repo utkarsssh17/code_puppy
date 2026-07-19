@@ -124,6 +124,63 @@ def test_pseudo_covers_version_checker(monkeypatch):
         )
 
 
+def test_pseudo_covers_btw_display_strings(monkeypatch):
+    """`/btw` status, failure, and inline guidance must be externalized."""
+    from code_puppy.plugins.btw import inline_view, side_query, task_manager
+    from code_puppy.plugins.btw.register_callbacks import (
+        _handle_custom_command,
+        _parse_question,
+    )
+    from code_puppy.plugins.acp import state as acp_state
+
+    captured = []
+    monkeypatch.setattr(
+        "code_puppy.messaging.emit_info",
+        lambda msg, **_kw: captured.append(str(msg)),
+    )
+    monkeypatch.setattr(
+        "code_puppy.messaging.emit_error",
+        lambda msg, **_kw: captured.append(str(msg)),
+    )
+    monkeypatch.setattr(side_query, "resolve_model_name", lambda: None)
+    monkeypatch.setattr(task_manager, "_active_task", None)
+    monkeypatch.setattr(acp_state, "get_connection", lambda: None)
+
+    console = _RecordingConsole()
+    monkeypatch.setattr(inline_view, "_console", lambda: console)
+
+    translate.set_locale(pseudo.PSEUDO_LOCALE)
+    assert _parse_question("/btw") is None
+    assert _handle_custom_command("/btw question", "btw") is True
+    assert task_manager.cancel_background() is False
+    monkeypatch.setattr(acp_state, "get_connection", lambda: object())
+    assert _handle_custom_command("/btw question", "btw") is True
+    inline_view.show_asking("question", "test-model")
+    asking = _plain_text(console.values[-1])
+    inline_view.show_answer("provider answer")
+    dismiss_hint = _plain_text(console.values[-1])
+
+    assert captured
+    for message in [*captured, asking, dismiss_hint]:
+        assert message.startswith("\u27e6"), (
+            f"Un-externalized (non-pseudolocalized) string leaked: {message!r}"
+        )
+
+
+class _RecordingConsole:
+    def __init__(self):
+        self.values = []
+
+    def print(self, value=""):
+        self.values.append(value)
+
+
+def _plain_text(value):
+    while hasattr(value, "renderable"):
+        value = value.renderable
+    return getattr(value, "plain", str(value))
+
+
 class _NullBus:
     def emit(self, *_a, **_k):
         pass
